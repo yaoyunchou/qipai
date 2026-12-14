@@ -2,6 +2,7 @@ import { Input, InputNumber, Layout, Modal, Tag, Typography, message } from "ant
 import dayjs from "dayjs";
 import { useCallback, useEffect, useState } from "react";
 import { api, type TableBoardItem } from "../api/client";
+import { can, PagePerm } from "../auth/pagePermissions";
 import AppHeader from "../components/AppHeader";
 import OpenTimeInput from "../components/OpenTimeInput";
 import { useIsMobile } from "../hooks/useIsMobile";
@@ -80,7 +81,7 @@ export default function FloorPage() {
   }, [tables]);
 
   const handleOpen = async () => {
-    if (!openModal || openSubmitting) return;
+    if (!can(me?.role, PagePerm.FloorOpen) || !openModal || openSubmitting) return;
     if (!openTime) {
       message.error("请选择开始时间");
       return;
@@ -119,7 +120,7 @@ export default function FloorPage() {
   };
 
   const handleClose = async () => {
-    if (!closeModal?.open_order_id || closeSubmitting) return;
+    if (!can(me?.role, PagePerm.FloorClose) || !closeModal?.open_order_id || closeSubmitting) return;
     setCloseSubmitting(true);
     try {
       const body: { actual_price?: number } = {};
@@ -146,6 +147,9 @@ export default function FloorPage() {
 
   if (meLoading) return null;
 
+  const canOpen = can(me?.role, PagePerm.FloorOpen);
+  const canClose = can(me?.role, PagePerm.FloorClose);
+
   return (
     <Layout style={{ minHeight: "100vh" }}>
       <AppHeader title="前台开单" />
@@ -162,10 +166,12 @@ export default function FloorPage() {
         }}>
           {tables.map((t) => {
             const occupied = t.status === "OCCUPIED";
+            const operable = occupied ? canClose : canOpen;
             return (
               <div
                 key={t.id}
                 onClick={() => {
+                  if (!operable) return;
                   if (!occupied) {
                     setActualPrice(null);
                     setOpenTime(dayjs());
@@ -180,7 +186,7 @@ export default function FloorPage() {
                   border: `2px solid ${occupied ? "#ff4d4f" : "#52c41a"}`,
                   borderRadius: 8,
                   background: occupied ? "#fff2f0" : "#f6ffed",
-                  cursor: "pointer",
+                  cursor: operable ? "pointer" : "default",
                   display: "flex",
                   flexDirection: "column",
                   alignItems: "center",
@@ -202,9 +208,9 @@ export default function FloorPage() {
                     <div>用时 {formatElapsed(t.opened_at)}</div>
                     {t.actual_price && <div>¥{t.actual_price}</div>}
                   </div>
-                ) : (
+                ) : canOpen ? (
                   <div style={{ fontSize: 11, color: "#95de64", textAlign: "center" }}>点击开单</div>
-                )}
+                ) : null}
               </div>
             );
           })}

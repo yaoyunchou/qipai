@@ -72,12 +72,17 @@ function signedMoney(value: string | number): string {
   return "¥0.00";
 }
 
-/** 余额展示：欠 ¥300.00 / 多还 ¥50.00 / 已结清 */
-function balanceText(value: string | number) {
-  const n = Number(value);
-  if (!Number.isFinite(n) || n === 0) return { text: "已结清", color: undefined as string | undefined };
-  if (n > 0) return { text: `欠 ¥${n.toFixed(2)}`, color: LEND_COLOR };
-  return { text: `多还 ¥${Math.abs(n).toFixed(2)}`, color: REPAY_COLOR };
+/**
+ * 冲减后的客人余额：正数=客人预存/多还，负数=客人还欠。
+ * 接口给的 balance 是「借出 - 已还」，取反后更贴近客人自己记账的口径。
+ */
+function balanceSigned(value: string | number) {
+  const n = -Number(value);
+  if (!Number.isFinite(n) || Math.abs(n) < 0.005) return { text: "¥0.00", color: "#8c8c8c" };
+  const abs = Math.abs(n).toFixed(2);
+  return n > 0
+    ? { text: `+¥${abs}`, color: REPAY_COLOR }
+    : { text: `-¥${abs}`, color: LEND_COLOR };
 }
 
 export default function LoansPage() {
@@ -91,11 +96,13 @@ export default function LoansPage() {
   const [borrowers, setBorrowers] = useState<LoanBorrowerSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  // 默认不筛选日期，进来就是全部历史（留空 = 全部日期）
   const [dateRange, setDateRange] = useState<[dayjs.Dayjs | null, dayjs.Dayjs | null]>([
-    dayjs().startOf("month"),
-    dayjs(),
+    null,
+    null,
   ]);
-  const [onlyPending, setOnlyPending] = useState(true);
+  // 默认「全部客人」：结清的、预存的都看得见
+  const [onlyPending, setOnlyPending] = useState(false);
   const [keyword, setKeyword] = useState("");
 
   const [editOpen, setEditOpen] = useState(false);
@@ -495,61 +502,19 @@ export default function LoansPage() {
         </Button>
       ),
     },
-    // 手机上不展示借出/已还拆分，只留最关键的两列，避免横向挤压
-    ...(isMobile
-      ? []
-      : [
-          {
-            title: "借出合计",
-            dataIndex: "lent_total",
-            width: 120,
-            align: "right" as const,
-            render: (v: string) => (
-              <Typography.Text style={{ color: LEND_COLOR }}>
-                ¥{Number(v).toFixed(2)}
-              </Typography.Text>
-            ),
-          },
-          {
-            title: "已还合计",
-            dataIndex: "repaid_total",
-            width: 120,
-            align: "right" as const,
-            render: (v: string) => (
-              <Typography.Text style={{ color: REPAY_COLOR }}>
-                ¥{Number(v).toFixed(2)}
-              </Typography.Text>
-            ),
-          },
-        ]),
+    // 只留「余额」一列：借出/已还/笔数/最近一次都是明细，老板对客人报账用不上
     {
-      title: "未还余额",
+      title: "余额",
       dataIndex: "balance",
-      width: isMobile ? undefined : 140,
+      width: isMobile ? undefined : 160,
       align: "right",
       render: (v: string) => {
-        const { text, color } = balanceText(v);
+        const { text, color } = balanceSigned(v);
         return (
           <Typography.Text style={{ color, fontWeight: 600 }}>{text}</Typography.Text>
         );
       },
     },
-    ...(isMobile
-      ? []
-      : [
-          {
-            title: "笔数",
-            dataIndex: "record_count",
-            width: 70,
-            align: "right" as const,
-          },
-          {
-            title: "最近一次",
-            dataIndex: "last_date",
-            width: 110,
-            render: (v: string) => dayjs(v).format("YYYY-MM-DD"),
-          },
-        ]),
     ...(canEdit
       ? [
           {
@@ -590,7 +555,7 @@ export default function LoansPage() {
   const lentTotal = Number(summary?.lent_total ?? 0);
   const repaidTotal = Number(summary?.repaid_total ?? 0);
   const balanceTotal = Number(summary?.balance_total ?? 0);
-  const balanceInfo = balanceText(balanceTotal);
+  const balanceInfo = balanceSigned(balanceTotal);
 
   const summaryCards = (
     <Flex wrap="wrap" gap={16} style={{ marginBottom: 16 }}>
@@ -615,12 +580,12 @@ export default function LoansPage() {
           valueStyle={{ color: REPAY_COLOR }}
         />
       </Card>
-      <Card size="small" style={{ minWidth: 180 }}>
+      <Card size="small" style={{ minWidth: 200 }}>
         <Statistic
-          title="未还余额（借出 - 已还）"
+          title="净余额（正=客人预存，负=客人还欠）"
           value={Math.abs(balanceTotal)}
           precision={2}
-          prefix={balanceTotal < 0 ? "-¥" : "¥"}
+          prefix={balanceTotal > 0 ? "-¥" : balanceTotal < 0 ? "+¥" : "¥"}
           valueStyle={{ color: balanceInfo.color, fontWeight: 600 }}
         />
       </Card>
@@ -723,8 +688,9 @@ export default function LoansPage() {
             <Space wrap>
               <RangePicker
                 value={dateRange}
-                onChange={(v) => setDateRange(v ?? [null, null])}
+                onChange={(v) => setDateRange(v ? [v[0], v[1]] : [null, null])}
                 allowEmpty={[true, true]}
+                placeholder={["开始日期", "结束日期"]}
               />
               <Button onClick={loadAll} loading={loading}>
                 刷新
@@ -751,7 +717,7 @@ export default function LoansPage() {
                           ]}
                         />
                         <Typography.Text type="secondary">
-                          一人一账，点客人名或「明细」查看该人的每笔借还流水
+                          一人一账，余额正数=客人预存、负数=还欠；点客人名看明细
                         </Typography.Text>
                       </Flex>
                       <Table
@@ -853,48 +819,28 @@ export default function LoansPage() {
             <Typography.Text type="secondary">加载中…</Typography.Text>
           ) : (
             <>
-              {/* 移动端用 Flex 卡片自动换行，避免 Descriptions 在窄屏被压成竖排文字 */}
-              <Flex wrap="wrap" gap={8} style={{ marginBottom: 16 }}>
-                <Card size="small" style={{ flex: "1 1 130px", minWidth: 130 }}>
-                  <Statistic
-                    title="借出合计"
-                    value={Number(detail.lent_total)}
-                    precision={2}
-                    prefix="¥"
-                    valueStyle={{ color: LEND_COLOR, fontSize: 18 }}
-                  />
-                </Card>
-                <Card size="small" style={{ flex: "1 1 130px", minWidth: 130 }}>
-                  <Statistic
-                    title="已还合计"
-                    value={Number(detail.repaid_total)}
-                    precision={2}
-                    prefix="¥"
-                    valueStyle={{ color: REPAY_COLOR, fontSize: 18 }}
-                  />
-                </Card>
-                <Card size="small" style={{ flex: "1 1 130px", minWidth: 130 }}>
-                  <Statistic
-                    title="未还余额"
-                    value={Math.abs(Number(detail.balance))}
-                    precision={2}
-                    prefix={Number(detail.balance) < 0 ? "-¥" : "¥"}
-                    valueStyle={{
-                      color: balanceText(detail.balance).color,
-                      fontSize: 18,
-                      fontWeight: 600,
-                    }}
-                  />
-                </Card>
-              </Flex>
+              {/* 只留一张余额卡：老板要截图发给客人，汇总数越少越清楚 */}
+              <Card size="small" style={{ marginBottom: 12 }}>
+                <div style={{ color: "#8c8c8c", fontSize: 14 }}>当前余额（正数=预存，负数=还欠）</div>
+                <div
+                  style={{
+                    color: balanceSigned(detail.balance).color,
+                    fontSize: 28,
+                    fontWeight: 700,
+                    lineHeight: 1.5,
+                  }}
+                >
+                  {balanceSigned(detail.balance).text}
+                </div>
+              </Card>
               <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-                共 {detail.record_count} 笔流水，按日期倒序（余额按全部历史计算，不受上方日期筛选影响）
+                只显示最近一次冲减，直接截图发客人即可
               </Typography.Paragraph>
               <Table
                 rowKey="id"
                 size="small"
                 loading={detailLoading}
-                dataSource={detail.records}
+                dataSource={detail.records.slice(0, 1)}
                 pagination={false}
                 scroll={isMobile ? undefined : { x: 620 }}
                 columns={[
@@ -928,7 +874,18 @@ export default function LoansPage() {
                       </Typography.Text>
                     ),
                   },
-                  // 手机上不展示这两列，避免横向溢出；要看得转桌面端
+                  {
+                    title: "冲减后余额",
+                    width: isMobile ? 110 : 140,
+                    align: "right",
+                    render: () => {
+                      const { text, color } = balanceSigned(detail.balance);
+                      return (
+                        <Typography.Text style={{ color, fontWeight: 600 }}>{text}</Typography.Text>
+                      );
+                    },
+                  },
+                  // 手机上不展示备注，避免横向溢出；要看得转桌面端
                   ...(isMobile
                     ? []
                     : [
@@ -937,12 +894,6 @@ export default function LoansPage() {
                           dataIndex: "remark",
                           ellipsis: true,
                           render: (v: string | null) => v || "-",
-                        },
-                        {
-                          title: "录入时间",
-                          dataIndex: "created_at",
-                          width: 140,
-                          render: (v: string) => dayjs(v).format("MM-DD HH:mm"),
                         },
                       ]),
                 ]}

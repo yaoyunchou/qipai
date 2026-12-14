@@ -1,5 +1,11 @@
 # 变更日志
 
+## 2026-12-14
+
+- `PATCH /api/v1/orders/{id}/actual-price` 在改金额前检查 `status == CLOSED`。进行中返回 400，不写实收、不追加备注。仍仅超管可调用。
+- 备注拼接改为 `_append_price_stamp`。合并后超过 `REMARK_MAX`（500）时保留本次留痕，旧备注只留末尾并加「…」。留痕本身超长时先截说明。
+- 新增页面权限码 `floor.open`、`floor.close`、`order.adjust_price`、`order.reset`。后端 `app/core/permissions.py`，前端 `src/auth/pagePermissions.ts`。开单、清台、改价、重置都先查权限码。股东四项都为空。前台台位没有权限时不可点，也不显示「点击开单」。
+
 ## 2026-11-26
 
 - `AppHeader` 去掉「陪玩记账」入口。`/play-companion` 路由和接口未删。

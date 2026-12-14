@@ -17,6 +17,13 @@ class OrderCloseRequest(BaseModel):
     actual_price: Decimal | None = Field(default=None, ge=0)
 
 
+class OrderPriceAdjustRequest(BaseModel):
+    """超管修正订单实收金额（含已归档订单）。"""
+
+    actual_price: Decimal = Field(ge=0)
+    note: str | None = Field(default=None, max_length=200)
+
+
 class OrderOut(BaseModel):
     id: int
     order_no: str
