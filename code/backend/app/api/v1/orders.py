@@ -1,20 +1,51 @@
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-from typing import Annotated
-
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func, select, text
-from app.core.deps import CurrentUser, DbSession, require_roles
+from app.core.deps import CurrentUser, DbSession
+from app.core.permissions import PagePerm, require_page_perm
 from app.core.timezone import now_cn
 from app.models import BizOrder, ExpenseClaim, LoanRecord, OrderStatus, PlayCompanionRecord, PriceChangeLog, RoomTable, SysStoreConfig, SysUser, UserRole
-from app.schemas.order import OrderCloseRequest, OrderOpenRequest, OrderOut, OperationsResetOut
+from app.schemas.order import OrderCloseRequest, OrderOpenRequest, OrderOut, OrderPriceAdjustRequest, OperationsResetOut
 from app.services.billing import calc_timing_bill
 from app.services.expense_storage import clear_expense_uploads
 from app.services.order_no import generate_order_no
 
 router = APIRouter(prefix="/orders", tags=["orders"])
-AdminUser = Annotated[SysUser, Depends(require_roles(UserRole.ADMIN))]
+REMARK_MAX = 500
+
+
+def _append_price_stamp(
+    old_remark: str | None,
+    old_price: Decimal,
+    new_price: Decimal,
+    operator: str,
+    note: str | None,
+) -> str:
+    """把本次改价留在备注末尾。超过 500 字时从旧备注开头删，价格、操作人和说明保持完整。"""
+    head = f"改价 {old_price} → {new_price}（{operator}）"
+    extra = (note or "").strip()
+    if not extra:
+        stamp = head[:REMARK_MAX]
+    else:
+        note_room = REMARK_MAX - len(head) - 1
+        if note_room <= 0:
+            stamp = head[:REMARK_MAX]
+        elif len(extra) > note_room:
+            stamp = f"{head}：{extra[:note_room]}"
+        else:
+            stamp = f"{head}：{extra}"
+    previous = old_remark or ""
+    if not previous:
+        return stamp
+    merged = f"{previous}；{stamp}"
+    if len(merged) <= REMARK_MAX:
+        return merged
+    tail_room = REMARK_MAX - len(stamp) - 2
+    if tail_room <= 0:
+        return stamp
+    return f"…{previous[-tail_room:]}；{stamp}"
 
 
 def _to_out(order: BizOrder, db) -> OrderOut:
@@ -56,7 +87,8 @@ def list_orders(
         q = q.where(BizOrder.opened_at >= datetime.combine(start, datetime.min.time()))
     if end:
         q = q.where(BizOrder.opened_at < datetime.combine(end + timedelta(days=1), datetime.min.time()))
-    if user.role in (UserRole.CASHIER, UserRole.SHAREHOLDER):
+    # 收银员只看自己开的单；经理、超管、股东看全店
+    if user.role == UserRole.CASHIER:
         q = q.where(BizOrder.opened_by == user.id)
     orders = db.scalars(q).all()
     return [_to_out(o, db) for o in orders]
@@ -64,8 +96,7 @@ def list_orders(
 
 @router.post("/open", response_model=OrderOut, status_code=status.HTTP_201_CREATED)
 def open_order(body: OrderOpenRequest, db: DbSession, user: CurrentUser):
-    if user.role == UserRole.COMPANION:
-        raise HTTPException(status_code=403, detail="陪玩账号不能开单")
+    require_page_perm(user, PagePerm.FLOOR_OPEN)
     table = db.get(RoomTable, body.table_id)
     if not table or not table.is_enabled:
         raise HTTPException(status_code=400, detail="桌台不可用")
@@ -118,8 +149,7 @@ def close_order(
     db: DbSession,
     user: CurrentUser,
 ):
-    if user.role == UserRole.COMPANION:
-        raise HTTPException(status_code=403, detail="陪玩账号不能结单")
+    require_page_perm(user, PagePerm.FLOOR_CLOSE)
     order = db.get(BizOrder, order_id)
     if not order or order.status != OrderStatus.OPEN:
         raise HTTPException(status_code=404, detail="订单不存在或已归档")
@@ -155,9 +185,34 @@ def close_order(
     return _to_out(order, db)
 
 
+@router.patch("/{order_id}/actual-price", response_model=OrderOut)
+def adjust_actual_price(
+    order_id: int,
+    body: OrderPriceAdjustRequest,
+    db: DbSession,
+    user: CurrentUser,
+):
+    """修正已归档订单的实收金额。权限码 order.adjust_price，目前仅超管。进行中的单清台时会重算，不允许改。"""
+    require_page_perm(user, PagePerm.ORDER_ADJUST_PRICE)
+    order = db.get(BizOrder, order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="订单不存在")
+    if order.status != OrderStatus.CLOSED:
+        raise HTTPException(status_code=400, detail="进行中的订单不能改价，请先清台归档")
+    old_price = order.actual_price
+    order.actual_price = body.actual_price
+    order.remark = _append_price_stamp(
+        order.remark, old_price, body.actual_price, user.display_name, body.note
+    )
+    db.commit()
+    db.refresh(order)
+    return _to_out(order, db)
+
+
 @router.post("/reset-operations", response_model=OperationsResetOut)
-def reset_operations(db: DbSession, user: AdminUser):
-    """清除全部运营数据：订单、报销单及附件、陪玩记录、借钱记录、基准价变更记录（仅超管）。"""
+def reset_operations(db: DbSession, user: CurrentUser):
+    """清除全部运营数据。权限码 order.reset，目前仅超管。"""
+    require_page_perm(user, PagePerm.ORDER_RESET)
     orders_count = db.scalar(select(func.count()).select_from(BizOrder)) or 0
     claims_count = db.scalar(select(func.count()).select_from(ExpenseClaim)) or 0
     logs_count = db.scalar(select(func.count()).select_from(PriceChangeLog)) or 0

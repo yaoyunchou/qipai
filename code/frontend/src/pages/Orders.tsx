@@ -1,8 +1,22 @@
-import { Button, DatePicker, Layout, Modal, Select, Space, Table, Tag, message } from "antd";
+import {
+  Button,
+  DatePicker,
+  Input,
+  InputNumber,
+  Layout,
+  Modal,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  message,
+} from "antd";
 import type { ColumnsType } from "antd/es/table";
 import dayjs from "dayjs";
 import { useCallback, useEffect, useState } from "react";
 import { api, type OrderItem } from "../api/client";
+import { can, PagePerm } from "../auth/pagePermissions";
 import AppHeader from "../components/AppHeader";
 import { useMe } from "../hooks/useMe";
 
@@ -17,6 +31,43 @@ export default function OrdersPage() {
   const [dateRange, setDateRange] = useState<[dayjs.Dayjs | null, dayjs.Dayjs | null] | null>(null);
 
   const [resetting, setResetting] = useState(false);
+
+  // 超管改价（含已归档订单，用于误按基本价结账后的更正）
+  const [priceOrder, setPriceOrder] = useState<OrderItem | null>(null);
+  const [priceValue, setPriceValue] = useState<number | null>(null);
+  const [priceNote, setPriceNote] = useState("");
+  const [priceSaving, setPriceSaving] = useState(false);
+
+  const openPriceEdit = (order: OrderItem) => {
+    setPriceOrder(order);
+    setPriceValue(Number(order.actual_price));
+    setPriceNote("");
+  };
+
+  const submitPriceEdit = async () => {
+    if (!priceOrder) return;
+    if (priceValue === null || Number.isNaN(priceValue) || priceValue < 0) {
+      message.warning("请填写正确的实收金额");
+      return;
+    }
+    setPriceSaving(true);
+    try {
+      await api<OrderItem>(`/api/v1/orders/${priceOrder.id}/actual-price`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          actual_price: priceValue.toFixed(2),
+          note: priceNote.trim() || null,
+        }),
+      });
+      message.success("实收金额已更新");
+      setPriceOrder(null);
+      load();
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : "修改失败");
+    } finally {
+      setPriceSaving(false);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -101,6 +152,22 @@ export default function OrdersPage() {
     { title: "备注", dataIndex: "remark", ellipsis: true },
   ];
 
+  if (can(me?.role, PagePerm.OrderAdjustPrice)) {
+    columns.push({
+      title: "操作",
+      key: "actions",
+      width: 90,
+      render: (_: unknown, row: OrderItem) =>
+        row.status === "CLOSED" ? (
+          <Button size="small" onClick={() => openPriceEdit(row)}>
+            改价
+          </Button>
+        ) : (
+          <Typography.Text type="secondary">-</Typography.Text>
+        ),
+    });
+  }
+
   return (
     <Layout style={{ minHeight: "100vh" }}>
       <AppHeader title="订单明细" />
@@ -117,7 +184,7 @@ export default function OrdersPage() {
             ]}
           />
           <RangePicker value={dateRange} onChange={(v) => setDateRange(v)} allowClear />
-          {me?.role === "ADMIN" && (
+          {can(me?.role, PagePerm.OrderReset) && (
             <Button danger loading={resetting} onClick={resetOperations}>
               运营数据重置
             </Button>
@@ -125,6 +192,45 @@ export default function OrdersPage() {
         </Space>
         <Table rowKey="id" loading={loading} columns={columns} dataSource={orders} scroll={{ x: 960 }} />
       </Content>
+
+      <Modal
+        open={!!priceOrder}
+        title={`修改实收金额 · ${priceOrder?.order_no ?? ""}`}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={priceSaving}
+        onOk={submitPriceEdit}
+        onCancel={() => setPriceOrder(null)}
+        destroyOnClose
+      >
+        <Space direction="vertical" size={12} style={{ width: "100%" }}>
+          <Typography.Text type="secondary">
+            台位 {priceOrder?.table_name ?? "-"}｜原价 ¥{priceOrder?.base_price}｜当前实收 ¥
+            {priceOrder?.actual_price}
+          </Typography.Text>
+          <div>
+            <div style={{ marginBottom: 4 }}>新实收金额</div>
+            <InputNumber
+              min={0}
+              precision={2}
+              prefix="¥"
+              style={{ width: "100%" }}
+              value={priceValue}
+              onChange={(v) => setPriceValue(v)}
+            />
+          </div>
+          <div>
+            <div style={{ marginBottom: 4 }}>改价说明（可选，会追加到订单备注）</div>
+            <Input.TextArea
+              rows={2}
+              maxLength={200}
+              value={priceNote}
+              onChange={(e) => setPriceNote(e.target.value)}
+              placeholder="例如：误按基本价清台，实际应收 300"
+            />
+          </div>
+        </Space>
+      </Modal>
     </Layout>
   );
 }
